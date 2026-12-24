@@ -156,6 +156,7 @@ def upload_to_drive(local_path, upload_name, parent_folder_id):
         raise e
 
 # --- JSON TRAVERSAL ---
+# --- JSON TRAVERSAL ---
 def extract_all_items(node, targets_list, current_path=()):
     if isinstance(node, dict):
         node_type = str(node.get("type") or "").strip().lower()
@@ -165,15 +166,15 @@ def extract_all_items(node, targets_list, current_path=()):
             if "items" in node:
                 extract_all_items(node["items"], targets_list, new_path)
 
-        elif node_type in ("file", "md", "markdown") and "file_id" in node:
+        elif node_type in ("file", "md", "markdown", "king", "zip") and "file_id" in node:
             sub_type = str(node.get("sub_type") or "").strip().lower()
             name_lower = str(node.get("name") or "").strip().lower()
             url_lower = str(node.get("file_url") or node.get("url") or "").strip().lower().split("?", 1)[0]
             is_supported_doc = (
-                node_type in ("md", "markdown")
-                or sub_type in ("document", "md", "markdown")
-                or name_lower.endswith((".pdf", ".md", ".markdown"))
-                or url_lower.endswith((".pdf", ".md", ".markdown"))
+                node_type in ("md", "markdown", "king", "zip")
+                or sub_type in ("document", "md", "markdown", "king", "zip")
+                or name_lower.endswith((".pdf", ".md", ".markdown", ".king", ".zip"))
+                or url_lower.endswith((".pdf", ".md", ".markdown", ".king", ".zip"))
             )
             if is_supported_doc:
                 targets_list.append({"item": node, "path": current_path})
@@ -565,7 +566,6 @@ def extract_drive_id(url):
         return None
 
 
-
 @app.on_message(filters.command("update1") & filters.private)
 async def update_drive_files(client, message):
     user_id = message.from_user.id
@@ -649,14 +649,24 @@ async def update_drive_files(client, message):
         existing_url = str(item.get("file_url") or item.get("url") or "").strip()
         existing_url_clean = existing_url.lower().split("?", 1)[0]
 
-        is_md_item = (
-            node_type in ("md", "markdown")
-            or sub_type in ("md", "markdown")
-            or raw_item_name.lower().endswith((".md", ".markdown"))
-            or existing_url_clean.endswith((".md", ".markdown"))
+        is_king_item = (
+            node_type in ("king", "zip")
+            or sub_type in ("king", "zip")
+            or raw_item_name.lower().endswith((".king", ".zip"))
+            or existing_url_clean.endswith((".king", ".zip"))
         )
 
-        base_stem = re.sub(r"\.(pdf|md|markdown)$", "", raw_item_name, flags=re.IGNORECASE).strip()
+        is_md_item = (
+            not is_king_item
+            and (
+                node_type in ("md", "markdown")
+                or sub_type in ("md", "markdown")
+                or raw_item_name.lower().endswith((".md", ".markdown"))
+                or existing_url_clean.endswith((".md", ".markdown"))
+            )
+        )
+
+        base_stem = re.sub(r"\.(pdf|md|markdown|king|zip)$", "", raw_item_name, flags=re.IGNORECASE).strip()
         if not base_stem:
             base_stem = f"Unnamed_{index}"
         safe_base_name = sanitize_filename(base_stem)
@@ -668,7 +678,12 @@ async def update_drive_files(client, message):
             counter += 1
         seen_names_in_folders[folder_path].add(unique_stem)
 
-        ext = ".md" if is_md_item else ".pdf"
+        if is_king_item:
+            ext = ".king"
+        elif is_md_item:
+            ext = ".md"
+        else:
+            ext = ".pdf"
         upload_name = f"{unique_stem}{ext}"
 
         if not str(item.get("name") or "").strip():
@@ -732,7 +747,9 @@ async def update_drive_files(client, message):
             direct_link = await asyncio.to_thread(upload_to_drive, local_path, upload_name, target_drive_folder_id)
 
             item["file_url"] = direct_link
-            if is_md_item and not sub_type:
+            if is_king_item and not sub_type:
+                item["sub_type"] = "king"
+            elif is_md_item and not sub_type:
                 item["sub_type"] = "md"
             success_count += 1
             modified_count += 1
@@ -2712,7 +2729,7 @@ async def receive_any_media(client, message):
     user_id = str(message.from_user.id)
 
     # 📂 Load status to get folder_id
-    with open(status_user_file) as f:
+    with open(status_user_file, encoding="utf-8") as f:
         status_data = json.load(f)
     folder_id = status_data.get(user_id, "").split(":")[1]
     if (not is_user_action_allowed(folder_id, "add_file") and int(user_id) not in ADMINS() and get_created_by_from_folder(folder_id) != int(user_id)):
@@ -2733,7 +2750,9 @@ async def receive_any_media(client, message):
         mime_type = (message.document.mime_type or "").lower()
 
         clean_name = file_name.strip().lower()
-        if clean_name.endswith((".md", ".markdown")) or "markdown" in mime_type:
+        if clean_name.endswith(".king"):
+            sub_type = "king"
+        elif clean_name.endswith((".md", ".markdown")) or "markdown" in mime_type:
             sub_type = "md"
         else:
             sub_type = "document"
@@ -2776,7 +2795,7 @@ async def receive_any_media(client, message):
 
     # 📥 Load tempfile
     try:
-        with open(temp_file_json) as f:
+        with open(temp_file_json, encoding="utf-8") as f:
             temp_data = json.load(f)
     except Exception:
         temp_data = {}
@@ -2791,7 +2810,7 @@ async def receive_any_media(client, message):
     temp_data[user_id]["files"][file_uuid] = {
         "id": file_uuid,
         "type": "file",          # main type always 'file'
-        "sub_type": sub_type,    # .md / .markdown के लिए 'md', बाकी के लिए document/photo/video/audio
+        "sub_type": sub_type,    # .king -> 'king', .md -> 'md', बाकी -> document/photo/video/audio
         "name": file_name,
         "file_id": new_file_id,
         "caption": caption,
@@ -2800,8 +2819,8 @@ async def receive_any_media(client, message):
         "column": 0
     }
 
-    with open(temp_file_json, "w") as f:
-        json.dump(temp_data, f, indent=2)
+    with open(temp_file_json, "w", encoding="utf-8") as f:
+        json.dump(temp_data, f, indent=2, ensure_ascii=False)
 
     # 📎 Send Reply with Inline Buttons
     buttons = [
@@ -3245,12 +3264,18 @@ async def confirm_file_callback(client, callback_query):
 
     sub_type = str(file_data.get("sub_type", "document")).strip().lower() or "document"
     raw_name = str(file_data.get("name", "Unnamed")).strip()
+    lower_name = raw_name.lower()
+
     if sub_type == "md":
-        lower_name = raw_name.lower()
         if lower_name.endswith(".markdown"):
             raw_name = raw_name[:-9].strip() or "Unnamed"
         elif lower_name.endswith(".md"):
             raw_name = raw_name[:-3].strip() or "Unnamed"
+    elif sub_type == "king":
+        if lower_name.endswith(".king"):
+            raw_name = raw_name[:-5].strip() or "Unnamed"
+        elif lower_name.endswith(".zip"):
+            raw_name = raw_name[:-4].strip() or "Unnamed"
 
     # ✅ final file बनाना
     final_file = {
@@ -3320,7 +3345,7 @@ async def confirm_file_callback(client, callback_query):
         reply_markup=kb
     )
 
-  
+
 def find_folder_id_of_item(folder, target_id):
     for item in folder.get("items", []):
         if item.get("id") == target_id:
