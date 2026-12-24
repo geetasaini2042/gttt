@@ -2878,14 +2878,13 @@ async def add_premium_owner_cb(client, callback_query):
     )
     await callback_query.answer()
 
-
 @app.on_callback_query(filters.regex(r"^rename_file:(.+)$"))
 async def rename_file_prompt(client, callback_query):
     file_uuid = callback_query.data.split(":")[1]
     user_id = str(callback_query.from_user.id)
 
     # 🔍 Load temp file data
-    with open(temp_file_json, "r") as f:
+    with open(temp_file_json, "r", encoding="utf-8") as f:
         temp_data = json.load(f)
 
     file_entry = temp_data.get(user_id, {}).get("files", {}).get(file_uuid)
@@ -2895,33 +2894,37 @@ async def rename_file_prompt(client, callback_query):
 
     current_name = file_entry.get("name", "Unnamed")
     file_id = file_entry.get("file_id", "123")
-    sub_type = file_entry.get("sub_type", "document")
+    sub_type = str(file_entry.get("sub_type", "document")).strip().lower()
+    media_type = sub_type if sub_type in ("photo", "video", "audio") else "document"
 
     # ✅ Update Status
-    with open(status_user_file, "r") as f:
+    with open(status_user_file, "r", encoding="utf-8") as f:
         status_data = json.load(f)
     status_data[user_id] = f"file_renaming:{file_uuid}"
-    with open(status_user_file, "w") as f:
-        json.dump(status_data, f)
+    with open(status_user_file, "w", encoding="utf-8") as f:
+        json.dump(status_data, f, ensure_ascii=False)
+
     await callback_query.message.delete()
-    reply_func = getattr(callback_query.message, f"reply_{sub_type}")
+    reply_func = getattr(callback_query.message, f"reply_{media_type}")
     kwargs = {
-         sub_type: file_id,  # example: document=file_id
-         "caption": f"📄 Current File Name:\n`{current_name}`\n\n✏️ Please send the new name for this file."
-          }
+        media_type: file_id,  # photo/video/audio या document
+        "caption": f"📄 Current File Name:\n`{current_name}`\n\n✏️ Please send the new name for this file."
+    }
     await reply_func(**kwargs)
+
+
 @app.on_message(filters.private & filters.text & StatusFilter("file_renaming:"))
 async def rename_file_receive(client, message):
     user_id = str(message.from_user.id)
     new_name = message.text.strip()
 
     # 🔍 Get file UUID from status
-    with open(status_user_file, "r") as f:
+    with open(status_user_file, "r", encoding="utf-8") as f:
         status_data = json.load(f)
     file_uuid = status_data.get(user_id, "").split(":")[1]
 
     # 📂 Load temp file
-    with open(temp_file_json, "r") as f:
+    with open(temp_file_json, "r", encoding="utf-8") as f:
         temp_data = json.load(f)
 
     file_entry = temp_data.get(user_id, {}).get("files", {}).get(file_uuid)
@@ -2933,54 +2936,56 @@ async def rename_file_receive(client, message):
     file_entry["name"] = new_name
 
     # 💾 Save tempfile
-    with open(temp_file_json, "w") as f:
-        json.dump(temp_data, f, indent=2)
+    with open(temp_file_json, "w", encoding="utf-8") as f:
+        json.dump(temp_data, f, indent=2, ensure_ascii=False)
 
     # 🧹 Clear status
     status_data.pop(user_id, None)
-    with open(status_user_file, "w") as f:
-        json.dump(status_data, f)
+    with open(status_user_file, "w", encoding="utf-8") as f:
+        json.dump(status_data, f, ensure_ascii=False)
 
     # 📤 Send the media again with buttons
     file_id = file_entry["file_id"]
-    caption = f"""File Renamed Successfully
-**New Name** : `{new_name}`
-**Caption** : `{file_entry.get("caption") or new_name}`
-**File ID** : `{file_id}`
-    """
+    caption = (
+        f"File Renamed Successfully\n"
+        f"**New Name** : `{new_name}`\n"
+        f"**Caption** : `{file_entry.get('caption') or new_name}`\n"
+        f"**File ID** : `{file_id}`"
+    )
     visibility = file_entry.get("visibility", "private")
-    sub_type = file_entry.get("sub_type", "document")
+    sub_type = str(file_entry.get("sub_type", "document")).strip().lower()
+    media_type = sub_type if sub_type in ("photo", "video", "audio") else "document"
 
     buttons = [
         [InlineKeyboardButton("✏️ Rename", callback_data=f"rename_file:{file_uuid}")],
         [InlineKeyboardButton("📝 Edit Caption", callback_data=f"edit_file_caption:{file_uuid}")],
         [InlineKeyboardButton(f"👁 Visibility: {visibility}", callback_data=f"toggle_visibility:{file_uuid}")],
-        [InlineKeyboardButton("FILE IS UNDER A USER", callback_data=f"add_premium_owner:{file_uuid}")
-          ],
+        [InlineKeyboardButton("FILE IS UNDER A USER", callback_data=f"add_premium_owner:{file_uuid}")],
         [
             InlineKeyboardButton("✅ Confirm Upload", callback_data=f"confirm_file:{file_uuid}"),
             InlineKeyboardButton("❌ Cancel", callback_data=f"cancel_file:{file_uuid}")
         ]
     ]
 
-    # 📎 Send media based on sub_type
-    if sub_type == "document":
+    # 📎 Send media based on media_type (.md और .king भी document की तरह जाएँगे)
+    if media_type == "document":
         await message.reply_document(file_id, caption=caption, reply_markup=InlineKeyboardMarkup(buttons))
-    elif sub_type == "photo":
+    elif media_type == "photo":
         await message.reply_photo(file_id, caption=caption, reply_markup=InlineKeyboardMarkup(buttons))
-    elif sub_type == "video":
+    elif media_type == "video":
         await message.reply_video(file_id, caption=caption, reply_markup=InlineKeyboardMarkup(buttons))
-    elif sub_type == "audio":
+    elif media_type == "audio":
         await message.reply_audio(file_id, caption=caption, reply_markup=InlineKeyboardMarkup(buttons))
     else:
         await message.reply("❌ Unknown file type.")
+
 @app.on_callback_query(filters.regex(r"^edit_file_caption:(.+)$"))
 async def edit_file_caption_prompt(client, callback_query):
     file_uuid = callback_query.data.split(":")[1]
     user_id = str(callback_query.from_user.id)
 
     # ✅ Load temp file data
-    with open(temp_file_json, "r") as f:
+    with open(temp_file_json, "r", encoding="utf-8") as f:
         temp_data = json.load(f)
     file_entry = temp_data.get(user_id, {}).get("files", {}).get(file_uuid)
 
@@ -2990,20 +2995,25 @@ async def edit_file_caption_prompt(client, callback_query):
 
     current_caption = file_entry.get("caption", file_entry.get("name", "No caption"))
     file_id = file_entry.get("file_id", "123")
-    sub_type = file_entry.get("sub_type", "document")
+    sub_type = str(file_entry.get("sub_type", "document")).strip().lower()
+    media_type = sub_type if sub_type in ("photo", "video", "audio") else "document"
+
     # ✅ Update Status
-    with open(status_user_file, "r") as f:
+    with open(status_user_file, "r", encoding="utf-8") as f:
         status_data = json.load(f)
     status_data[user_id] = f"file_captioning:{file_uuid}"
-    with open(status_user_file, "w") as f:
-        json.dump(status_data, f)
+    with open(status_user_file, "w", encoding="utf-8") as f:
+        json.dump(status_data, f, ensure_ascii=False)
+
     await callback_query.message.delete()
-    reply_func = getattr(callback_query.message, f"reply_{sub_type}")
+    reply_func = getattr(callback_query.message, f"reply_{media_type}")
     kwargs = {
-         sub_type: file_id,  # example: document=file_id
-         "caption": f"📝 Current Caption:\n`{current_caption}`\n\nNow, please send the **new caption** for this file."
-          }
+        media_type: file_id,  # photo/video/audio या document (.md / .king सहित)
+        "caption": f"📝 Current Caption:\n`{current_caption}`\n\nNow, please send the **new caption** for this file."
+    }
     await reply_func(**kwargs)
+
+
 @app.on_message(filters.private & filters.text & StatusFilter("file_captioning"))
 async def edit_caption_receive(client, message):
     user_id = str(message.from_user.id)
@@ -3012,13 +3022,14 @@ async def edit_caption_receive(client, message):
     else:
         formatted = escape_markdown(message.text)
     new_caption = formatted
+
     # 🔄 Get file UUID from status
-    with open(status_user_file, "r") as f:
+    with open(status_user_file, "r", encoding="utf-8") as f:
         status_data = json.load(f)
     file_uuid = status_data.get(user_id, "").split(":")[1]
 
     # 🗃 Load temp file
-    with open(temp_file_json, "r") as f:
+    with open(temp_file_json, "r", encoding="utf-8") as f:
         temp_data = json.load(f)
 
     file_entry = temp_data.get(user_id, {}).get("files", {}).get(file_uuid)
@@ -3030,56 +3041,59 @@ async def edit_caption_receive(client, message):
     file_entry["caption"] = new_caption
 
     # 💾 Save tempfile
-    with open(temp_file_json, "w") as f:
-        json.dump(temp_data, f, indent=2)
+    with open(temp_file_json, "w", encoding="utf-8") as f:
+        json.dump(temp_data, f, indent=2, ensure_ascii=False)
 
     # 🧹 Clear status
     status_data.pop(user_id, None)
-    with open(status_user_file, "w") as f:
-        json.dump(status_data, f)
+    with open(status_user_file, "w", encoding="utf-8") as f:
+        json.dump(status_data, f, ensure_ascii=False)
 
     # 🔁 Send file back with updated caption and buttons
     file_id = file_entry["file_id"]
     name = file_entry["name"]
     visibility = file_entry.get("visibility", "public")
-    sub_type = file_entry.get("sub_type", "document")
+    sub_type = str(file_entry.get("sub_type", "document")).strip().lower()
+    media_type = sub_type if sub_type in ("photo", "video", "audio") else "document"
 
-    caption = f"""Caption Updated Successfully
-**Name** : `{name}`
-**New Caption** : `{new_caption}`
-**File ID** : `{file_id}`
-    """
+    caption = (
+        f"Caption Updated Successfully\n"
+        f"**Name** : `{name}`\n"
+        f"**New Caption** : `{new_caption}`\n"
+        f"**File ID** : `{file_id}`"
+    )
 
     buttons = [
         [InlineKeyboardButton("✏️ Rename", callback_data=f"rename_file:{file_uuid}")],
         [InlineKeyboardButton("📝 Edit Caption", callback_data=f"edit_file_caption:{file_uuid}")],
         [InlineKeyboardButton(f"👁 Visibility: {visibility}", callback_data=f"toggle_visibility:{file_uuid}")],
-        [InlineKeyboardButton("FILE IS UNDER A USER", callback_data=f"add_premium_owner:{file_uuid}")
-          ],
+        [InlineKeyboardButton("FILE IS UNDER A USER", callback_data=f"add_premium_owner:{file_uuid}")],
         [
             InlineKeyboardButton("✅ Confirm Upload", callback_data=f"confirm_file:{file_uuid}"),
             InlineKeyboardButton("❌ Cancel", callback_data=f"cancel_file:{file_uuid}")
         ]
     ]
 
-    # 🧩 Send based on media type
-    if sub_type == "document":
+    # 🧩 Send based on media_type (.md और .king भी document की तरह जाएँगे)
+    if media_type == "document":
         await message.reply_document(document=file_id, caption=caption, reply_markup=InlineKeyboardMarkup(buttons))
-    elif sub_type == "photo":
+    elif media_type == "photo":
         await message.reply_photo(photo=file_id, caption=caption, reply_markup=InlineKeyboardMarkup(buttons))
-    elif sub_type == "video":
+    elif media_type == "video":
         await message.reply_video(video=file_id, caption=caption, reply_markup=InlineKeyboardMarkup(buttons))
-    elif sub_type == "audio":
+    elif media_type == "audio":
         await message.reply_audio(audio=file_id, caption=caption, reply_markup=InlineKeyboardMarkup(buttons))
     else:
         await message.reply("❌ Unknown file type.")
+
+
 @app.on_callback_query(filters.regex(r"^toggle_visibility:(.+)$"))
 async def toggle_visibility_callback(client, callback_query):
     user_id = str(callback_query.from_user.id)
     file_uuid = callback_query.data.split(":")[1]
 
     # 📂 tempfile.json load करें
-    with open(temp_file_json, "r") as f:
+    with open(temp_file_json, "r", encoding="utf-8") as f:
         temp_data = json.load(f)
 
     file_entry = temp_data.get(user_id, {}).get("files", {}).get(file_uuid)
@@ -3090,40 +3104,44 @@ async def toggle_visibility_callback(client, callback_query):
     # 🔁 Circular visibility cycle
     visibility_cycle = ["public", "private", "vip"]
     current_visibility = file_entry.get("visibility", "public")
-    current_index = visibility_cycle.index(current_visibility)
+    current_index = visibility_cycle.index(current_visibility) if current_visibility in visibility_cycle else 0
     new_visibility = visibility_cycle[(current_index + 1) % len(visibility_cycle)]
     file_entry["visibility"] = new_visibility
 
     # 💾 Save tempfile.json
-    with open(temp_file_json, "w") as f:
-        json.dump(temp_data, f, indent=2)
+    with open(temp_file_json, "w", encoding="utf-8") as f:
+        json.dump(temp_data, f, indent=2, ensure_ascii=False)
 
-    # 🔁 फ़ाइल को दोबारा भेजें updated visibility के साथ
+    # 🔁 फ़ाइल को अपडेटेड visibility के साथ दिखाएँ
     file_id = file_entry["file_id"]
     name = file_entry["name"]
     caption_text = file_entry.get("caption", name)
 
-    caption = f"""📄 **Visibility Updated**
-**Name** : `{name}`
-**Caption** : `{caption_text}`
-**File ID** : `{file_id}`
-**Visibility** : `{new_visibility}`
-"""
+    caption = (
+        f"📄 **Visibility Updated**\n"
+        f"**Name** : `{name}`\n"
+        f"**Caption** : `{caption_text}`\n"
+        f"**File ID** : `{file_id}`\n"
+        f"**Visibility** : `{new_visibility}`"
+    )
 
     buttons = [
         [InlineKeyboardButton("✏️ Rename", callback_data=f"rename_file:{file_uuid}")],
         [InlineKeyboardButton("📝 Edit Caption", callback_data=f"edit_file_caption:{file_uuid}")],
         [InlineKeyboardButton(f"👁 Visibility: {new_visibility}", callback_data=f"toggle_visibility:{file_uuid}")],
-        [InlineKeyboardButton("FILE IS UNDER A USER", callback_data=f"add_premium_owner:{file_uuid}")
-          ],
+        [InlineKeyboardButton("FILE IS UNDER A USER", callback_data=f"add_premium_owner:{file_uuid}")],
         [
             InlineKeyboardButton("✅ Confirm Upload", callback_data=f"confirm_file:{file_uuid}"),
             InlineKeyboardButton("❌ Cancel", callback_data=f"cancel_file:{file_uuid}")
         ]
     ]
 
-    await callback_query.message.edit_text(caption,reply_markup=InlineKeyboardMarkup(buttons)
-    )
+    if callback_query.message.media:
+        await callback_query.message.edit_caption(caption, reply_markup=InlineKeyboardMarkup(buttons))
+    else:
+        await callback_query.message.edit_text(caption, reply_markup=InlineKeyboardMarkup(buttons))
+    await callback_query.answer()
+
 @app.on_callback_query(filters.regex(r"^cancel_file:(.+)$"))
 async def cancel_file_handler(client, callback_query):
     file_uuid = callback_query.data.split(":")[1]
