@@ -158,22 +158,33 @@ def upload_to_drive(local_path, upload_name, parent_folder_id):
 # --- JSON TRAVERSAL ---
 def extract_all_items(node, targets_list, current_path=()):
     if isinstance(node, dict):
-        node_type = node.get("type")
+        node_type = str(node.get("type") or "").strip().lower()
         if node_type == "folder":
             folder_name = node.get("name", "Unnamed_Folder")
             new_path = current_path + (folder_name,)
             if "items" in node:
                 extract_all_items(node["items"], targets_list, new_path)
-                
-        elif node_type == "file" and node.get("sub_type") == "document" and "file_id" in node:
-            targets_list.append({"item": node, "path": current_path})
-        
-        elif "items" in node:
+
+        elif node_type in ("file", "md", "markdown") and "file_id" in node:
+            sub_type = str(node.get("sub_type") or "").strip().lower()
+            name_lower = str(node.get("name") or "").strip().lower()
+            url_lower = str(node.get("file_url") or node.get("url") or "").strip().lower().split("?", 1)[0]
+            is_supported_doc = (
+                node_type in ("md", "markdown")
+                or sub_type in ("document", "md", "markdown")
+                or name_lower.endswith((".pdf", ".md", ".markdown"))
+                or url_lower.endswith((".pdf", ".md", ".markdown"))
+            )
+            if is_supported_doc:
+                targets_list.append({"item": node, "path": current_path})
+
+        if "items" in node and node_type != "folder":
             extract_all_items(node["items"], targets_list, current_path)
-            
+
     elif isinstance(node, list):
         for item in node:
             extract_all_items(item, targets_list, current_path)
+
 auth_sessions = {}
 
 async def safe_edit_tracking_message(message: Message, new_text: str):
@@ -552,6 +563,9 @@ def extract_drive_id(url):
         return urlparse.parse_qs(parsed.query).get('id', [None])[0]
     except:
         return None
+
+
+
 @app.on_message(filters.command("update1") & filters.private)
 async def update_drive_files(client, message):
     user_id = message.from_user.id
@@ -573,27 +587,27 @@ async def update_drive_files(client, message):
         )
 
     try:
-        with open(DATA_FILE, 'r', encoding='utf-8') as f:
+        with open(DATA_FILE, "r", encoding="utf-8") as f:
             full_data = json.load(f)
     except Exception as e:
         return await status_msg.edit_text(f"❌ Failed to parse JSON: `{e}`")
 
     await safe_edit_tracking_message(status_msg, "🔍 Scanning JSON for documents...")
-    
+
     try:
         await status_msg.pin(disable_notification=True)
     except Exception as e:
         logger.warning(f"Could not pin the tracker message: {e}")
-    
+
     root_node = full_data.get("data", full_data)
     target_items = []
     extract_all_items(root_node, target_items)
     total_files = len(target_items)
-    
+
     if total_files == 0:
         try:
             await status_msg.unpin()
-        except:
+        except Exception:
             pass
         return await status_msg.edit_text("🎉 **No files found in JSON payload!**")
 
@@ -607,14 +621,14 @@ async def update_drive_files(client, message):
 
     folder_cache = {(): bot_root_folder_id}
     seen_names_in_folders = {}
-    
+
     success_count = 0
     error_count = 0
     skipped_count = 0
-    modified_count = 0 # डेटाबेस सेव ट्रैक करने के लिए
+    modified_count = 0
 
     async def resolve_drive_path(path_tuple):
-        if path_tuple in folder_cache: 
+        if path_tuple in folder_cache:
             return folder_cache[path_tuple]
         parent_id = await resolve_drive_path(path_tuple[:-1])
         current_id = await asyncio.to_thread(get_or_create_drive_folder, path_tuple[-1], parent_id)
@@ -624,52 +638,68 @@ async def update_drive_files(client, message):
     for index, target in enumerate(target_items, start=1):
         item = target["item"]
         folder_path = target["path"]
-        folder_path_str = ' -> '.join(folder_path) if folder_path else 'Root'
-        
+        folder_path_str = " -> ".join(folder_path) if folder_path else "Root"
+
         if folder_path not in seen_names_in_folders:
             seen_names_in_folders[folder_path] = set()
-            
-        safe_original_name = sanitize_filename(item.get("name", f"Unnamed_{index}"))
-        json_file_name = safe_original_name
+
+        raw_item_name = str(item.get("name") or f"Unnamed_{index}").strip()
+        node_type = str(item.get("type") or "").strip().lower()
+        sub_type = str(item.get("sub_type") or "").strip().lower()
+        existing_url = str(item.get("file_url") or item.get("url") or "").strip()
+        existing_url_clean = existing_url.lower().split("?", 1)[0]
+
+        is_md_item = (
+            node_type in ("md", "markdown")
+            or sub_type in ("md", "markdown")
+            or raw_item_name.lower().endswith((".md", ".markdown"))
+            or existing_url_clean.endswith((".md", ".markdown"))
+        )
+
+        base_stem = re.sub(r"\.(pdf|md|markdown)$", "", raw_item_name, flags=re.IGNORECASE).strip()
+        if not base_stem:
+            base_stem = f"Unnamed_{index}"
+        safe_base_name = sanitize_filename(base_stem)
+
+        unique_stem = safe_base_name
         counter = 1
-        
-        while json_file_name in seen_names_in_folders[folder_path]:
-            json_file_name = f"{safe_original_name} ({counter})"
+        while unique_stem in seen_names_in_folders[folder_path]:
+            unique_stem = f"{safe_base_name} ({counter})"
             counter += 1
-            
-        seen_names_in_folders[folder_path].add(json_file_name)
-        upload_name = json_file_name if json_file_name.lower().endswith(".pdf") else f"{json_file_name}.pdf"
-        item["name"] = upload_name 
-        
+        seen_names_in_folders[folder_path].add(unique_stem)
+
+        ext = ".md" if is_md_item else ".pdf"
+        upload_name = f"{unique_stem}{ext}"
+
+        if not str(item.get("name") or "").strip():
+            item["name"] = unique_stem
+
         # --- स्किप लॉजिक और साइज़ बैकफिल (Backfill) ---
-        if item.get("file_url") and item["file_url"].strip() != "":
+        if item.get("file_url") and str(item["file_url"]).strip() != "":
             skipped_count += 1
-            
-            # अगर पहले से अपलोड की गई फ़ाइल में साइज़ नहीं है
+
             if "file_bytes" not in item or "file_size" not in item:
                 try:
                     drive_id = extract_drive_id(item["file_url"])
                     if drive_id:
-                        # Drive API से फ़ाइल का साइज़ प्राप्त करें
                         file_metadata = await asyncio.to_thread(
-                            lambda: drive_service.files().get(fileId=drive_id, fields='size').execute()
+                            lambda: drive_service.files().get(fileId=drive_id, fields="size").execute()
                         )
-                        fetched_size = int(file_metadata.get('size', 0))
-                        
+                        fetched_size = int(file_metadata.get("size", 0))
+
                         item["file_bytes"] = fetched_size
                         item["file_size"] = get_formatted_size(fetched_size)
-                        
-                        # JSON अपडेट करें
-                        with open(DATA_FILE, 'w', encoding='utf-8') as f:
+
+                        with open(DATA_FILE, "w", encoding="utf-8") as f:
                             json.dump(full_data, f, ensure_ascii=False, indent=4)
-                            
+
                         modified_count += 1
                 except Exception as e:
                     logger.error(f"Failed to fetch size for skipped file {upload_name}: {e}")
-            continue 
+            continue
 
         file_id = item.get("file_id")
-        
+
         tracker_text = (
             f"📌 **LIVE PROGRESS TRACKER**\n"
             f"━━━━━━━━━━━━━━━━━━\n"
@@ -683,40 +713,36 @@ async def update_drive_files(client, message):
             f"⏳ Downloading from Telegram..."
         )
         await safe_edit_tracking_message(status_msg, tracker_text)
-        
+
         try:
             target_drive_folder_id = await resolve_drive_path(folder_path)
             exact_local_path = os.path.join(DOWNLOADS_DIR, upload_name)
-            
-            # टेलीग्राम से डाउनलोड
+
             local_path = await app.download_media(file_id, file_name=exact_local_path)
-            if not local_path: 
+            if not local_path:
                 raise Exception("Media download returned empty path.")
 
-            # लोकल फ़ाइल का साइज़ निकालें
             local_size_bytes = os.path.getsize(local_path)
             item["file_bytes"] = local_size_bytes
             item["file_size"] = get_formatted_size(local_size_bytes)
 
-            # ड्राइव पर अपलोड
             tracker_text = tracker_text.replace("Downloading from Telegram...", "Uploading to Google Drive...")
             await safe_edit_tracking_message(status_msg, tracker_text)
-            
+
             direct_link = await asyncio.to_thread(upload_to_drive, local_path, upload_name, target_drive_folder_id)
-            
+
             item["file_url"] = direct_link
+            if is_md_item and not sub_type:
+                item["sub_type"] = "md"
             success_count += 1
             modified_count += 1
-            
-            # अपलोड के तुरंत बाद लोकल फाइल डिलीट करना
-            if os.path.exists(local_path): 
+
+            if os.path.exists(local_path):
                 os.remove(local_path)
-            
-            # लोकल JSON अपडेट
-            with open(DATA_FILE, 'w', encoding='utf-8') as f:
+
+            with open(DATA_FILE, "w", encoding="utf-8") as f:
                 json.dump(full_data, f, ensure_ascii=False, indent=4)
-                
-            # --- हर 5 मॉडिफाई हुई फ़ाइलों के बाद MongoDB में सेव करना (अगर कुल > 10 और Termux नहीं है) ---
+
             if not is_termux and total_files > 10 and modified_count % 5 == 0:
                 try:
                     save_data_file_to_mongo()
@@ -732,13 +758,13 @@ async def update_drive_files(client, message):
                 f"🔗 **Drive Link:** [View Document]({direct_link})"
             )
             await message.reply_text(individual_success_msg, disable_web_page_preview=True)
-            
+
             await asyncio.sleep(1)
-            
+
         except Exception as e:
             error_count += 1
             logger.error(f"Failed processing '{upload_name}': {e}")
-            
+
             error_msg = (
                 f"❌ **Failed to Process File!**\n\n"
                 f"📄 **Name:** `{upload_name}`\n"
@@ -748,13 +774,12 @@ async def update_drive_files(client, message):
             await message.reply_text(error_msg)
             await asyncio.sleep(2)
 
-    # अंतिम रिपोर्ट और MongoDB फाइनल सेव
     if not is_termux:
         try:
             save_data_file_to_mongo()
         except Exception as mongo_err:
             logger.error(f"MongoDB final save failed: {mongo_err}")
-            
+
     final_report = (
         f"🏁 **Execution Completed!**\n\n"
         f"📁 **Base Folder:** `{bot_username}`\n"
@@ -765,11 +790,12 @@ async def update_drive_files(client, message):
         f"❌ Failed: `{error_count}`\n"
     )
     await safe_edit_tracking_message(status_msg, final_report)
-    
+
     try:
         await status_msg.unpin()
-    except:
+    except Exception:
         pass
+
 
 @app.on_message(filters.private & filters.text & StatusFilter("getting_url_for_drive"))
 async def handle_auth_response(client, message):
@@ -2680,7 +2706,7 @@ async def add_file_callback(client, callback_query):
         json.dump(temp_data, f, indent=2)
 
     await callback_query.message.edit_text("Please Send me documents..")
-
+  
 @app.on_message(filters.private & StatusFilter("waiting_file_doc") & (filters.document | filters.video | filters.audio | filters.photo))
 async def receive_any_media(client, message):
     user_id = str(message.from_user.id)
@@ -2690,26 +2716,40 @@ async def receive_any_media(client, message):
         status_data = json.load(f)
     folder_id = status_data.get(user_id, "").split(":")[1]
     if (not is_user_action_allowed(folder_id, "add_file") and int(user_id) not in ADMINS() and get_created_by_from_folder(folder_id) != int(user_id)):
-          await message.reply_text("❌ You are not allowed to add a file in this folder.")
-          return
+        await message.reply_text("❌ You are not allowed to add a file in this folder.")
+        return
+
     # 🧾 Identify type & get file info
     media_type = None
+    sub_type = None
     file_name = "Unnamed"
     original_file_id = None
+    mime_type = ""
+
     if message.document:
         media_type = "document"
         file_name = message.document.file_name or "Unnamed"
         original_file_id = message.document.file_id
+        mime_type = (message.document.mime_type or "").lower()
+
+        clean_name = file_name.strip().lower()
+        if clean_name.endswith((".md", ".markdown")) or "markdown" in mime_type:
+            sub_type = "md"
+        else:
+            sub_type = "document"
     elif message.video:
         media_type = "video"
+        sub_type = "video"
         file_name = message.video.file_name or "Video"
         original_file_id = message.video.file_id
     elif message.audio:
         media_type = "audio"
+        sub_type = "audio"
         file_name = message.audio.file_name or "Audio"
         original_file_id = message.audio.file_id
     elif message.photo:
         media_type = "photo"
+        sub_type = "photo"
         file_name = "Image"
         original_file_id = message.photo.file_id
 
@@ -2732,13 +2772,13 @@ async def receive_any_media(client, message):
         new_file_id = sent.document.file_id
 
     caption = message.caption or file_name
-    sub_type = media_type
-    file_id  = new_file_id
+    file_id = new_file_id
+
     # 📥 Load tempfile
     try:
         with open(temp_file_json) as f:
             temp_data = json.load(f)
-    except:
+    except Exception:
         temp_data = {}
 
     if user_id not in temp_data:
@@ -2750,8 +2790,8 @@ async def receive_any_media(client, message):
     file_uuid = uuid.uuid4().hex[:12]
     temp_data[user_id]["files"][file_uuid] = {
         "id": file_uuid,
-        "type": "file",  # main type always 'file'
-        "sub_type": media_type,  # actual type like document, photo, etc
+        "type": "file",          # main type always 'file'
+        "sub_type": sub_type,    # .md / .markdown के लिए 'md', बाकी के लिए document/photo/video/audio
         "name": file_name,
         "file_id": new_file_id,
         "caption": caption,
@@ -2768,39 +2808,40 @@ async def receive_any_media(client, message):
         [InlineKeyboardButton("✏️ Rename", callback_data=f"rename_file:{file_uuid}")],
         [InlineKeyboardButton("📝 Edit Caption", callback_data=f"edit_file_caption:{file_uuid}")],
         [InlineKeyboardButton("👁 Visibility: Public", callback_data=f"toggle_visibility:{file_uuid}")],
-        [InlineKeyboardButton("FILE IS UNDER A USER", callback_data=f"add_premium_owner:{file_uuid}")
-          ],
+        [InlineKeyboardButton("FILE IS UNDER A USER", callback_data=f"add_premium_owner:{file_uuid}")],
         [
             InlineKeyboardButton("✅ Confirm Upload", callback_data=f"confirm_file:{file_uuid}"),
             InlineKeyboardButton("❌ Cancel", callback_data=f"cancel_file:{file_uuid}")
         ]
     ]
-    if sub_type == "document":
-       await message.reply_document(
-        document=file_id,
-        caption=caption,
-        reply_markup=InlineKeyboardMarkup(buttons)
-    )
-    elif sub_type == "photo":
-       await message.reply_photo(
-        photo=file_id,
-        caption=caption,
-        reply_markup=InlineKeyboardMarkup(buttons)
-    )
-    elif sub_type == "video":
-       await message.reply_video(
-        video=file_id,
-        caption=caption,
-        reply_markup=InlineKeyboardMarkup(buttons)
-    )
-    elif sub_type == "audio":
-       await message.reply_audio(
-        audio=file_id,
-        caption=caption,
-        reply_markup=InlineKeyboardMarkup(buttons)
-    )
+    if media_type == "document":
+        await message.reply_document(
+            document=file_id,
+            caption=caption,
+            reply_markup=InlineKeyboardMarkup(buttons)
+        )
+    elif media_type == "photo":
+        await message.reply_photo(
+            photo=file_id,
+            caption=caption,
+            reply_markup=InlineKeyboardMarkup(buttons)
+        )
+    elif media_type == "video":
+        await message.reply_video(
+            video=file_id,
+            caption=caption,
+            reply_markup=InlineKeyboardMarkup(buttons)
+        )
+    elif media_type == "audio":
+        await message.reply_audio(
+            audio=file_id,
+            caption=caption,
+            reply_markup=InlineKeyboardMarkup(buttons)
+        )
     else:
-       await message.reply("❌ Unknown media type.")
+        await message.reply("❌ Unknown media type.")
+
+      
 status_data = {}
 @app.on_callback_query(filters.regex(r"^add_premium_owner:(.+)$"))
 async def add_premium_owner_cb(client, callback_query):
@@ -3152,16 +3193,16 @@ async def handle_premium_owner_id(client, message):
         f"✅ Premium owner {new_owner_id} added for file {file_uuid}.",
         reply_markup=InlineKeyboardMarkup(buttons)
     )
-
+  
 @app.on_callback_query(filters.regex(r"^confirm_file:(.+)$"))
 async def confirm_file_callback(client, callback_query):
     file_id = callback_query.data.split(":")[1]
     user_id = str(callback_query.from_user.id)
 
     try:
-        with open(temp_file_json) as f:
+        with open(temp_file_json, encoding="utf-8") as f:
             temp_data = json.load(f)
-    except:
+    except Exception:
         await callback_query.answer("❌ Temp file data not found.", show_alert=True)
         return
 
@@ -3181,9 +3222,9 @@ async def confirm_file_callback(client, callback_query):
         return
 
     try:
-        with open(data_file) as f:
+        with open(data_file, encoding="utf-8") as f:
             bot_data = json.load(f)
-    except:
+    except Exception:
         await callback_query.answer("❌ bot_data.json not found.", show_alert=True)
         return
 
@@ -3202,12 +3243,21 @@ async def confirm_file_callback(client, callback_query):
     else:
         created_by_val = int(user_id)
 
+    sub_type = str(file_data.get("sub_type", "document")).strip().lower() or "document"
+    raw_name = str(file_data.get("name", "Unnamed")).strip()
+    if sub_type == "md":
+        lower_name = raw_name.lower()
+        if lower_name.endswith(".markdown"):
+            raw_name = raw_name[:-9].strip() or "Unnamed"
+        elif lower_name.endswith(".md"):
+            raw_name = raw_name[:-3].strip() or "Unnamed"
+
     # ✅ final file बनाना
     final_file = {
         "id": file_data["id"],
         "type": "file",
-        "sub_type": file_data.get("sub_type", "document"),
-        "name": file_data["name"],
+        "sub_type": sub_type,
+        "name": raw_name,
         "file_id": file_data["file_id"],
         "caption": file_data["caption"],
         "visibility": file_data["visibility"],
@@ -3222,13 +3272,13 @@ async def confirm_file_callback(client, callback_query):
 
     parent.setdefault("items", []).append(final_file)
 
-    with open(data_file, "w") as f:
-        json.dump(bot_data, f, indent=2)
+    with open(data_file, "w", encoding="utf-8") as f:
+        json.dump(bot_data, f, indent=2, ensure_ascii=False)
 
     # ---- pre_files_over.json में save करना केवल premium_owner होने पर ----
     if "premium_owner" in file_data and file_data["premium_owner"]:
         try:
-            with open(pre_file, "r") as f:
+            with open(pre_file, "r", encoding="utf-8") as f:
                 pre_files_data = json.load(f)
         except FileNotFoundError:
             pre_files_data = {}
@@ -3241,24 +3291,24 @@ async def confirm_file_callback(client, callback_query):
         if file_id not in pre_files_data[owner_key]:
             pre_files_data[owner_key].append(file_id)
 
-        with open(pre_file, "w") as f:
-            json.dump(pre_files_data, f, indent=2)
+        with open(pre_file, "w", encoding="utf-8") as f:
+            json.dump(pre_files_data, f, indent=2, ensure_ascii=False)
 
     # ✅ temp_data से साफ करना
     del temp_data[user_id]["files"][file_id]
     if not temp_data[user_id]["files"]:
         temp_data.pop(user_id)
-    with open(temp_file_json, "w") as f:
-        json.dump(temp_data, f, indent=2)
+    with open(temp_file_json, "w", encoding="utf-8") as f:
+        json.dump(temp_data, f, indent=2, ensure_ascii=False)
 
     try:
-        with open(status_user_file) as f:
+        with open(status_user_file, encoding="utf-8") as f:
             status_data = json.load(f)
-    except:
+    except Exception:
         status_data = {}
     status_data.pop(user_id, None)
-    with open(status_user_file, "w") as f:
-        json.dump(status_data, f, indent=2)
+    with open(status_user_file, "w", encoding="utf-8") as f:
+        json.dump(status_data, f, indent=2, ensure_ascii=False)
 
     # ✅ Folder दुबारा दिखाना
     await callback_query.message.edit_caption("Please wait...")
@@ -3269,6 +3319,8 @@ async def confirm_file_callback(client, callback_query):
         f"FILE SAVED SUCCESSFULLY \n**File uuid**: {file_data['id']}",
         reply_markup=kb
     )
+
+  
 def find_folder_id_of_item(folder, target_id):
     for item in folder.get("items", []):
         if item.get("id") == target_id:
@@ -3289,7 +3341,6 @@ def find_item_by_id(folder, target_id):
     return None
 from datetime import datetime
 import pytz  # Make sure this is installed: pip install pytz
-
 @app.on_callback_query(filters.regex(r"^file:(.+)$"))
 async def send_file_from_json(client, callback_query):
     try:
@@ -3320,7 +3371,7 @@ async def send_file_from_json(client, callback_query):
 
         # 🧩 अगर private chat में आया है तो असली फ़ाइल भेजो
         try:
-            with open(data_file) as f:
+            with open(data_file, encoding="utf-8") as f:
                 bot_data = json.load(f)
         except Exception as e:
             await callback_query.answer(f"❌ Data file not found: {e}", show_alert=True)
@@ -3336,12 +3387,22 @@ async def send_file_from_json(client, callback_query):
         file_id = file_data["file_id"]
         name = file_data.get("name", "Unnamed")
         caption = file_data.get("caption", name)
-        sub_type = file_data.get("sub_type", "document")
+        sub_type = str(file_data.get("sub_type", "document")).strip().lower()
         visibility = file_data.get("visibility", "public")
         created_by = file_data.get("created_by")
         protect = visibility == "private"
         premium_owner = file_data.get("premium_owner", "")
         chat_id = callback_query.message.chat.id
+
+        # 🔒 Markdown / App-only files Telegram से सीधे न भेजें
+        if sub_type in ("md", "markdown"):
+            await callback_query.answer(
+                "📱 App-Only Document\n\n"
+                "यह नोट्स/फ़ाइल Telegram पर उपलब्ध नहीं है। इसे पढ़ने के लिए कृपया "
+                "BSC NOTES ऐप खोलें और Offline PDF सेक्शन में देखें।",
+                show_alert=True
+            )
+            return
 
         # Unlock URLs
         unlock_base_url = DEPLOY_URL.rstrip("/") + f"/unlock_file"
@@ -3461,162 +3522,8 @@ To unlock this file, tap **Unlock Now** below and view a short ad. 🙏
     except Exception as e:
         print(f"⚠️ Callback Error: {e}")
         await callback_query.answer(f"❌ Unexpected error: {e}", show_alert=True)
-        """
-@app.on_callback_query(filters.regex(r"^file:(.+)$"))
-async def send_file_from_json(client, callback_query):
-    file_uuid = callback_query.data.split(":")[1]
-    user_id = callback_query.from_user.id
 
-    # 🔹 Load bot_data
-    try:
-        with open(data_file) as f:
-            bot_data = json.load(f)
-    except:
-        await callback_query.answer("❌ Data file not found.", show_alert=True)
-        return
-
-    # 🔍 Find file by id
-    root = bot_data.get("data", {})
-    file_data = find_item_by_id(root, file_uuid)
-
-    if not file_data or file_data.get("type") != "file":
-        await callback_query.answer("❌ File not found.", show_alert=True)
-        return
-
-    file_id = file_data["file_id"]
-    name = file_data.get("name", "Unnamed")
-    caption = file_data.get("caption", name)
-    sub_type = file_data.get("sub_type", "document")
-    visibility = file_data.get("visibility", "public")
-    created_by = file_data.get("created_by")
-    protect = visibility == "private"
-    premium_owner = file_data.get("premium_owner", "")
-
-    chat_id = callback_query.message.chat.id
-    unlock_base_url = DEPLOY_URL.rstrip("/") + f"/unlock_file"
-
-    # 🛑 Handle VIP File
-    if visibility == "vip":
-        try:
-            # 📤 Send file to internal monitoring channel
-            temp_method = getattr(client, f"send_{sub_type}", client.send_document)
-            media_arg = {sub_type if sub_type in ["photo", "video", "audio"] else "document": file_id}
-
-            # 🧑‍💼 User info
-            user = callback_query.from_user
-            full_name = (user.first_name or "") + (" " + user.last_name if user.last_name else "")
-            username = f"@{user.username}" if user.username else "N/A"
-
-            # 🕒 India time
-            india_time = datetime.now(pytz.timezone("Asia/Kolkata")).strftime('%Y-%m-%d %H:%M:%S')
-
-            # 📄 Caption for internal log
-            user_info = f"👤 **Name:** {full_name}\n🆔 **User ID:** `{user.id}`\n🔗 **Username:** {username}\n🕒 **Time:** {india_time}"
-            file_info = f"📁 **File Name:** {name}\n📝 **Description:** {caption}"
-            combined_caption = f"🔐 **VIP File Access Attempt**\n\n{user_info}\n\n{file_info}"
-
-            sent_msg = await temp_method(
-                chat_id=PREMIUM_CHECK_LOG,
-                caption=combined_caption,
-                **media_arg
-            )
-
-            # 📏 File size
-            file_size = None
-            if sub_type == "document" and sent_msg.document:
-                file_size = sent_msg.document.file_size
-            elif sub_type == "video" and sent_msg.video:
-                file_size = sent_msg.video.file_size
-            elif sub_type == "audio" and sent_msg.audio:
-                file_size = sent_msg.audio.file_size
-
-            readable_size = f"{round(file_size / (1024 * 1024), 2)} MB" if file_size else "Unknown"
-
-            # 🔗 Build unlock URL
-            import urllib.parse
-            base_unlock = "https://reward.edumate.life/Premium/unlock.html?"
-
-            # अगर premium_owner है तो unlock_base_url बदल दो
-            if premium_owner:
-                unlock_base_url = DEPLOY_URL.rstrip("/") + f"/unlock_users_file"
-
-            unlock_params = (
-                f"uuid={urllib.parse.quote_plus(file_uuid)}"
-                f"&file_name={urllib.parse.quote_plus(name)}"
-                f"&file_des={urllib.parse.quote_plus(caption)}"
-                f"&file_size={urllib.parse.quote_plus(readable_size)}"
-                f"&url={urllib.parse.quote_plus(unlock_base_url)}"
-            )
-
-            unlock_url = base_unlock + unlock_params
-
-            # 💬 User-facing unlock message
-            if premium_owner and int(user_id) == int(premium_owner):
-              unlock_msg = f"**Hello Partner**,
-You are Making Money by this file.
-
-**📁 Name:** `{name}`  
-**📝 Description:** `{caption}`  
-**📦 Size:** `{readable_size}`
-** File uuid: `{file_uuid}`
-
-You can manage this file by command `/my_pdf {file_uuid}` "
-            else:
-              unlock_msg = f"🔐 **Exclusive Premium File**
-
-**📁 Name:** `{name}`  
-**📝 Description:** `{caption}`  
-**📦 Size:** `{readable_size}`
-
-This is a premium file with valuable content, available only to exclusive users.
-
-💡 To unlock this file, simply tap the button below and view a short ad.  
-It helps us keep the content accessible for everyone. Thank you for your support! 🙏
-
-👇 Tap **Unlock Now** to continue.
-"
-
-            buttons = [
-                [InlineKeyboardButton("🔓 Unlock this file", web_app=WebAppInfo(url=unlock_url))]
-               ]
-            if user_id in ADMINS() or user_id == created_by or user_id == premium_owner:
-                folder_id = find_folder_id_of_item(root, file_uuid)
-                buttons.append([
-                    InlineKeyboardButton("✏️ Edit Item", callback_data=f"edit_item_file:{folder_id}:{file_uuid}")
-                 ])
-            await callback_query.message.reply(unlock_msg, reply_markup=InlineKeyboardMarkup(buttons))
-            await callback_query.answer()
-
-        except Exception as e:
-            await callback_query.message.reply(f"❌ Failed to prepare VIP file: {e}")
-            await callback_query.answer()
-        return
-
-    # ✅ Non-VIP file handling (with optional edit button)
-    buttons = []
-    if user_id in ADMINS() or user_id == created_by or user_id == premium_owner:
-        folder_id = find_folder_id_of_item(root, file_uuid)
-        buttons.append([
-            InlineKeyboardButton("✏️ Edit Item", callback_data=f"edit_item_file:{folder_id}:{file_uuid}")
-        ])
-
-    # 📤 Send actual file
-    try:  
-        method = getattr(client, f"send_{sub_type}", client.send_document)  
-        media_arg = {sub_type if sub_type in ["photo", "video", "audio"] else "document": file_id}  
-        await method(  
-            chat_id=chat_id,  
-            caption=caption,  
-            protect_content=protect,  
-            reply_markup=InlineKeyboardMarkup(buttons) if buttons else None,  
-            **media_arg  
-        )  
-    except Exception as e:  
-        await callback_query.message.reply(f"❌ Error sending file: {e}")
-
-    await callback_query.answer()
-
-"""
+      
 @app.on_callback_query(filters.regex(r"^edit_item_file:(.+):(.+)$"))
 async def edit_item_file_handler(client, callback_query):
     folder_id, file_uuid = callback_query.data.split(":")[1:]
