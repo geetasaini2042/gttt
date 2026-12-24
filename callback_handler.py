@@ -3394,7 +3394,7 @@ async def send_file_from_json(client, callback_query):
             await callback_query.answer(url=start_url)
             return  # Group में बस redirect दो, file मत भेजो
 
-        # 🧩 अगर private chat में आया है तो असली फ़ाइल भेजो
+        # 🧩 अगर private chat में  तो असली फ़ाइल भेजो
         try:
             with open(data_file, encoding="utf-8") as f:
                 bot_data = json.load(f)
@@ -3420,11 +3420,11 @@ async def send_file_from_json(client, callback_query):
         chat_id = callback_query.message.chat.id
 
         # 🔒 Markdown / App-only files Telegram से सीधे न भेजें
-        if sub_type in ("md", "markdown"):
+        if sub_type in ("md","king", "markdown"):
             await callback_query.answer(
                 "📱 App-Only Document\n\n"
-                "यह नोट्स/फ़ाइल Telegram पर उपलब्ध नहीं है। इसे पढ़ने के लिए कृपया "
-                "BSC NOTES ऐप खोलें और Offline PDF सेक्शन में देखें।",
+                "This document is not available on telegram"
+                "Please install BSC NOTES APP to view this file.",
                 show_alert=True
             )
             return
@@ -3464,7 +3464,7 @@ async def send_file_from_json(client, callback_query):
                 readable_size = f"{round(file_size / (1024 * 1024), 2)} MB" if file_size else "Unknown"
 
                 import urllib.parse
-                base_unlock = "https://reward.edumate.life/Premium/unlock.html?"
+                base_unlock = "https://reward.studyapi.dpdns.org/Premium/unlock.html?"
 
                 # अगर premium_owner है तो unlock_base_url बदल दो
                 if premium_owner:

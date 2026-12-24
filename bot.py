@@ -461,10 +461,7 @@ async def start_handler(client, message: Message):
         await message.reply_text(welcome_text, reply_markup=markup)
     except:
         await message.reply_text(welcome_text)
-#from pyrogram.types import InlineKeyboardMarkup, InlineKeyboardButton
 
-# 1. Message Text
-# Yahan humne "Powered by" section add kiya hai taaki user samjhe ki main system BotixHubBot hai.
 create_text = (
     "**⚡ Powered by @BotixHubBot**\n"
     "This bot is built and hosted on the **BotixHub** infrastructure. "

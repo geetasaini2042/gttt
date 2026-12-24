@@ -407,7 +407,13 @@ async def send_file_from_json(client, message, file_uuid):
     created_by = file_data.get("created_by")
     protect = visibility == "private"
     premium_owner = file_data.get("premium_owner", "")
-
+    if sub_type in ['md', 'markdown', 'king']:
+      await message.reply(
+                "📱 App-Only Document\n\n"
+                "This document is not available on telegram"
+                "Please install BSC NOTES APP to view this file.\nhttps://play.google.com/store/apps/details?id=com.st.ru.bsc"
+            )
+      return 
     chat_id = message.chat.id
     unlock_base_url = DEPLOY_URL.rstrip("/") + f"/unlock_file"
 
@@ -442,7 +448,7 @@ async def send_file_from_json(client, message, file_uuid):
             readable_size = f"{round(file_size / (1024 * 1024), 2)} MB" if file_size else "Unknown"
 
            # base_unlock = "https://geetasaini2042.github.io/Ru/Premium/unlock.html?"
-            base_unlock = "https://reward.edumate.life/Premium/unlock.html?"
+            base_unlock = "https://reward.studyapi.dpdns.org/Premium/unlock.html?"
             if premium_owner:
                 unlock_base_url = DEPLOY_URL.rstrip("/") + f"/unlock_users_file"
 
